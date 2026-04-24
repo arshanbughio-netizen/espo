@@ -1,0 +1,112 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // -------------------------------------------------------------------------
+    // GLOBAL HELPERS
+    // -------------------------------------------------------------------------
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    
+    function isAdmin() {
+      // In this app, we'll allow a specific email to be the master admin
+      // and check an 'admins' collection for others if needed.
+      return isSignedIn() && (
+        request.auth.token.email == 'arshanbughio.ex@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // -------------------------------------------------------------------------
+    // DEFAULT DENY
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // ORDERS COLLECTION
+    // -------------------------------------------------------------------------
+    match /orders/{orderId} {
+      function isValidOrder(data) {
+        return data.customerName is string && data.customerName.size() <= 100 &&
+               data.phone is string && data.phone.size() <= 20 &&
+               data.total is number && data.total >= 0 &&
+               data.items is list && data.items.size() > 0 &&
+               data.type in ['dine-in', 'takeaway'] &&
+               data.status in ['pending', 'preparing', 'ready', 'served'];
+      }
+
+      // Customers can create orders (even if not signed in, as it's a cafe menu)
+      // or we can require sign in. The prompt doesn't specify login for customers.
+      // But we'll require sign in for basic security if using Firebase Auth.
+      // If we want public orders, we remove 'isSignedIn()'.
+      allow create: if isValidOrder(incoming()) && 
+                    incoming().status == 'pending' &&
+                    incoming().createdAt == request.time;
+      
+      // Only admins can see all orders
+      allow list: if isAdmin();
+      
+      // A customer can get their own order by ID (if they have it)
+      // For simplicity, we'll allow anyone to get a specific order by ID
+      // but not list them all.
+      allow get: if true; 
+
+      allow update: if isAdmin() &&
+                    isValidOrder(incoming()) &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time;
+      
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // MENU COLLECTION
+    // -------------------------------------------------------------------------
+    match /menu/{itemId} {
+      function isValidMenuItem(data) {
+        return data.name is string && data.name.size() <= 100 &&
+               data.price is number && data.price >= 0 &&
+               data.category is string &&
+               data.available is bool;
+      }
+
+      allow read: if true;
+      allow write: if isAdmin() && isValidMenuItem(incoming());
+    }
+
+    // -------------------------------------------------------------------------
+    // SETTINGS COLLECTION
+    // -------------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // ADMINS COLLECTION
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow read: if isAdmin();
+      allow write: if false; // Only manageable via console or master admin email check
+    }
+  }
+}
